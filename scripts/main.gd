@@ -54,6 +54,16 @@ var banner: PanelContainer
 var banner_label: Label
 var banner_queue: Array = []
 var banner_time := 0.0
+var actions: VBoxContainer
+var status_label: Label
+var actions_sig := ""
+var dialog_layer: Control
+var dialog_title: Label
+var dialog_text: Label
+var dialog_buttons: VBoxContainer
+var dialog_open := false
+var dialog_decision = null
+var speed_before_dialog := 1
 
 
 func _ready() -> void:
@@ -299,6 +309,15 @@ func _build_ui() -> void:
 	info.meta_clicked.connect(_on_meta_clicked)
 	v.add_child(info)
 
+	actions = VBoxContainer.new()
+	actions.add_theme_constant_override("separation", 4)
+	v.add_child(actions)
+	status_label = Label.new()
+	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status_label.add_theme_color_override("font_color", C_GOLD)
+	status_label.add_theme_font_size_override("font_size", 14)
+	v.add_child(status_label)
+
 	v.add_child(_rule())
 	v.add_child(_title("Great Powers", 22, C_GOLD))
 	ranking = RichTextLabel.new()
@@ -306,6 +325,109 @@ func _build_ui() -> void:
 	ranking.size_flags_vertical = SIZE_EXPAND_FILL
 	ranking.meta_clicked.connect(_on_meta_clicked)
 	v.add_child(ranking)
+
+	_build_dialog()
+
+
+func _build_dialog() -> void:
+	dialog_layer = Control.new()
+	dialog_layer.set_anchors_preset(PRESET_FULL_RECT)
+	dialog_layer.visible = false
+	add_child(dialog_layer)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.55)
+	dim.set_anchors_preset(PRESET_FULL_RECT)
+	dialog_layer.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(PRESET_FULL_RECT)
+	dialog_layer.add_child(center)
+	var panel := PanelContainer.new()
+	var pbox := _box(C_PANEL, C_GOLD, 3, 20)
+	panel.add_theme_stylebox_override("panel", pbox)
+	center.add_child(panel)
+	var dv := VBoxContainer.new()
+	dv.add_theme_constant_override("separation", 12)
+	dv.custom_minimum_size = Vector2(520, 0)
+	panel.add_child(dv)
+	dialog_title = _title("", 34, C_GOLD)
+	dialog_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	dv.add_child(dialog_title)
+	dv.add_child(_rule())
+	dialog_text = Label.new()
+	dialog_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dialog_text.add_theme_font_size_override("font_size", 17)
+	dv.add_child(dialog_text)
+	dialog_buttons = VBoxContainer.new()
+	dialog_buttons.add_theme_constant_override("separation", 6)
+	dv.add_child(dialog_buttons)
+
+
+## Pause the world and ask the player something. on_choice receives the option index.
+func _show_dialog(title_text: String, body: String, options: Array, on_choice: Callable) -> void:
+	if not dialog_open:
+		speed_before_dialog = speed if speed > 0 else last_speed
+	dialog_open = true
+	_set_speed(0)
+	dialog_title.text = title_text
+	dialog_text.text = body
+	for c in dialog_buttons.get_children():
+		c.queue_free()
+	for i in options.size():
+		var b := Button.new()
+		b.text = str(options[i])
+		b.focus_mode = FOCUS_NONE
+		b.custom_minimum_size = Vector2(0, 34)
+		b.add_theme_font_size_override("font_size", 16)
+		b.pressed.connect(_on_dialog_choice.bind(on_choice, i))
+		dialog_buttons.add_child(b)
+	dialog_layer.visible = true
+
+
+func _on_dialog_choice(on_choice: Callable, i: int) -> void:
+	dialog_open = false
+	dialog_layer.visible = false
+	on_choice.call(i)
+	if not dialog_open:
+		_set_speed(speed_before_dialog)
+	_after_change()
+
+
+func _after_change() -> void:
+	actions_sig = ""
+	map_view.refresh()
+	_refresh_panels()
+	_flush_events()
+
+
+func _check_decisions() -> void:
+	if dialog_open or world.decisions.is_empty():
+		return
+	var d = world.decisions[0]
+	dialog_decision = d
+	_show_dialog(str(d["title"]), str(d["text"]), d["options"], _on_decision_choice)
+
+
+func _on_decision_choice(i: int) -> void:
+	var d = dialog_decision
+	dialog_decision = null
+	var kind: String = d["kind"]
+	world.resolve_decision(d, i)
+	if kind == "fallen":
+		if i == 1:
+			_offer_start(true)
+		else:
+			speed_before_dialog = last_speed
+
+
+func _offer_start(again: bool) -> void:
+	var title_text := "Choose another realm" if again else "Choose your destiny"
+	_show_dialog(title_text, "Click any realm on the map to see who rules it, then press \"Rule this realm\" in the side panel. Or simply sit back and watch history unfold.", ["Choose a realm to rule", "Just watch"], _on_start_choice)
+
+
+func _on_start_choice(i: int) -> void:
+	if i == 0:
+		speed_before_dialog = 0
+		status_label.text = "Click a realm on the map, then press \"Rule this realm\"."
 
 
 # ---------------------------------------------------------------- world lifecycle
@@ -328,6 +450,10 @@ func _new_world(s: int) -> void:
 	_flush_events()
 	_refresh_panels()
 	_set_speed(speed)
+	status_label.text = ""
+	dialog_open = false
+	dialog_layer.visible = false
+	_offer_start(false)
 
 
 func _on_new_world_pressed() -> void:
@@ -363,6 +489,7 @@ func _process(delta: float) -> void:
 			_flush_events()
 			_refresh_panels()
 			map_view.redraw_overlay()
+	_check_decisions()
 	if world.map_dirty and since_map > 0.15:
 		world.map_dirty = false
 		since_map = 0.0
@@ -376,15 +503,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	match key.keycode:
 		KEY_SPACE:
-			_set_speed(0 if speed > 0 else last_speed)
-		KEY_1:
-			_set_speed(1)
-		KEY_2:
-			_set_speed(2)
-		KEY_3:
-			_set_speed(3)
-		KEY_4:
-			_set_speed(4)
+			if not dialog_open:
+				_set_speed(0 if speed > 0 else last_speed)
+		KEY_1, KEY_2, KEY_3, KEY_4:
+			if not dialog_open:
+				_set_speed(key.keycode - KEY_0)
 
 
 # ---------------------------------------------------------------- banners
@@ -413,6 +536,8 @@ func _update_banner(delta: float) -> void:
 func _on_region_clicked(rid: int) -> void:
 	selected_region = rid
 	var o: int = world.regions[rid].owner
+	if o < 0 and world.player >= 0:
+		o = world.player
 	_select_kingdom(o if o >= 0 else -1)
 
 
@@ -475,6 +600,7 @@ func _refresh_panels() -> void:
 	date_label.text = world.date_str()
 	_refresh_info()
 	_refresh_ranking()
+	_refresh_actions()
 
 
 func _refresh_info() -> void:
@@ -531,6 +657,8 @@ func _refresh_ranking() -> void:
 		var k = alive[i]
 		ranking.add_image(_arms(k.id), 15, 18)
 		var war_mark := "  [color=#ff8a7a]at war[/color]" if world.is_at_war(k.id) else ""
+		if k.is_player:
+			war_mark = "  [color=#e3bf6a](you)[/color]" + war_mark
 		ranking.append_text("  %s  [color=#a3967c]%d prov, %dk men[/color]%s\n" % [_klink(k.id), k.regions.size(), int(k.troops), war_mark])
 
 
@@ -556,11 +684,16 @@ func _event_visible(e) -> bool:
 
 func _format_event(e) -> String:
 	var col: String = KIND_COLORS.get(e["kind"], "#dddddd")
-	return "[color=#7d7059]%s[/color]   [color=%s]%s[/color]\n" % [world.date_short(e["m"]), col, e["text"]]
+	var mark := ""
+	if world.player >= 0 and world.player in e["k"]:
+		mark = "[color=#e3bf6a]>> [/color]"
+	return "[color=#7d7059]%s[/color]   %s[color=%s]%s[/color]\n" % [world.date_short(e["m"]), mark, col, e["text"]]
 
 
 func _is_major(e) -> bool:
 	if e["kind"] == "fall" or e["kind"] == "rise":
+		return true
+	if world.player >= 0 and world.player in e["k"] and (e["kind"] == "war" or e["kind"] == "peace"):
 		return true
 	var text: String = e["text"]
 	for p in BANNER_PREFIXES:
@@ -598,3 +731,178 @@ func _rebuild_log() -> void:
 		text += _format_event(e)
 	log_box.append_text(text)
 	log_lines = picked.size()
+
+
+# ---------------------------------------------------------------- player actions
+
+func _spec_button(text: String, cb: Callable, enabled: bool = true, pressed: bool = false) -> Dictionary:
+	return {"t": "button", "text": text, "cb": cb, "on": enabled, "pressed": pressed}
+
+
+func _spec_label(text: String, color: Color = C_MUTED) -> Dictionary:
+	return {"t": "label", "text": text, "color": color}
+
+
+func _spec_row(items: Array) -> Dictionary:
+	return {"t": "row", "items": items}
+
+
+func _action_spec() -> Array:
+	var spec: Array = []
+	var pid: int = world.player
+	if pid < 0:
+		if selected_kingdom >= 0 and world.kingdoms[selected_kingdom].alive:
+			spec.append(_spec_button("Rule this realm", _do_rule.bind(selected_kingdom)))
+		return spec
+	var p = world.kingdoms[pid]
+	if not p.alive:
+		return spec
+	if selected_kingdom == pid or selected_kingdom < 0:
+		spec.append(_spec_label("Your court"))
+		spec.append(_spec_row([
+			_spec_label("Taxes"),
+			_spec_button("Low", _do_tax.bind(0), true, p.tax == 0),
+			_spec_button("Normal", _do_tax.bind(1), true, p.tax == 1),
+			_spec_button("High", _do_tax.bind(2), true, p.tax == 2),
+		]))
+		spec.append(_spec_row([
+			_spec_label("Armies"),
+			_spec_button("Attack", _do_stance.bind(0), true, p.stance == 0),
+			_spec_button("Defend", _do_stance.bind(1), true, p.stance == 1),
+		]))
+		spec.append(_spec_row([
+			_spec_button("Levy 1,000 men (%d gold)" % int(World.RECRUIT_COST), _do_msg.bind(Callable(world, "act_recruit")), p.manpower >= 0.1 and p.gold >= World.RECRUIT_COST * minf(1.0, p.manpower)),
+			_spec_button("Disband 1,000", _do_msg.bind(Callable(world, "act_disband")), p.troops >= 1.0),
+		]))
+		if selected_region >= 0 and world.regions[selected_region].owner == pid:
+			var r = world.regions[selected_region]
+			var dc: float = world.develop_cost(r.id)
+			var fc: float = world.fort_cost(r.id)
+			spec.append(_spec_row([
+				_spec_button("Develop %s (%d)" % [r.name, int(dc)], _do_msg.bind(Callable(world, "act_develop").bind(r.id)), r.dev < 10 and p.gold >= dc),
+				_spec_button("Fortify (%d)" % int(fc), _do_msg.bind(Callable(world, "act_fort").bind(r.id)), r.fort < 3 and p.gold >= fc),
+			]))
+		else:
+			spec.append(_spec_label("Click one of your provinces to develop or fortify it."))
+		for w in world.wars_of(pid):
+			var side := 1 if pid in w.attackers else -1
+			var ps: float = w.score * side
+			spec.append(_spec_label("%s (war score %+d)" % [w.name, int(ps)], Color("#ff8a7a")))
+			if w.att_leader == pid or w.def_leader == pid:
+				spec.append(_spec_row([
+					_spec_button("Demand terms", _do_msg.bind(Callable(world, "act_peace").bind(w, "demand")), ps >= 25.0),
+					_spec_button("Offer truce", _do_msg.bind(Callable(world, "act_peace").bind(w, "white"))),
+					_spec_button("Concede", _do_msg.bind(Callable(world, "act_peace").bind(w, "concede"))),
+				]))
+			else:
+				spec.append(_spec_button("Leave this war", _do_msg.bind(Callable(world, "act_peace").bind(w, "leave"))))
+		return spec
+
+	var o = world.kingdoms[selected_kingdom]
+	if not o.alive:
+		return spec
+	var kid: int = o.id
+	var op: float = world.opinion(pid, kid)
+	spec.append(_spec_label("Diplomacy  (their opinion of you: %+d)" % int(op)))
+	var allied: bool = kid in p.allies
+	var trading: bool = kid in p.trade
+	var war_now: bool = world.at_war(pid, kid)
+	spec.append(_spec_row([
+		_spec_button("Send a gift (50)", _do_msg.bind(Callable(world, "act_gift").bind(kid)), p.gold >= 50.0 and not war_now),
+		_spec_button("Royal marriage", _do_msg.bind(Callable(world, "act_marriage").bind(kid)), not war_now and not world.marriages.has(world._key(pid, kid))),
+	]))
+	spec.append(_spec_row([
+		_spec_button("Break alliance" if allied else "Propose alliance", _do_msg.bind(Callable(world, "act_break_alliance").bind(kid) if allied else Callable(world, "act_alliance").bind(kid)), not war_now),
+		_spec_button("Open trade", _do_msg.bind(Callable(world, "act_trade").bind(kid)), not trading and not war_now),
+	]))
+	if not war_now:
+		var can_war: bool = world.borders(pid, kid) and not world.has_truce(pid, kid)
+		var war_label := "Declare war"
+		if allied:
+			war_label = "Betray and attack"
+		elif world.has_truce(pid, kid):
+			war_label = "Truce in force"
+		elif not world.borders(pid, kid):
+			war_label = "No shared border"
+		spec.append(_spec_button(war_label, _do_msg.bind(Callable(world, "act_declare_war").bind(kid)), can_war))
+	return spec
+
+
+func _spec_sig(spec: Array) -> String:
+	var parts := PackedStringArray()
+	for it in spec:
+		if it["t"] == "row":
+			parts.append("[" + _spec_sig(it["items"]) + "]")
+		else:
+			parts.append("%s|%s|%s" % [it["text"], str(it.get("on", "")), str(it.get("pressed", ""))])
+	return ";".join(parts)
+
+
+func _make_spec_node(it: Dictionary) -> Control:
+	if it["t"] == "label":
+		var l := Label.new()
+		l.text = it["text"]
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.add_theme_color_override("font_color", it["color"])
+		l.add_theme_font_size_override("font_size", 14)
+		return l
+	if it["t"] == "row":
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		for sub in it["items"]:
+			var n := _make_spec_node(sub)
+			if sub["t"] == "button":
+				n.size_flags_horizontal = SIZE_EXPAND_FILL
+			else:
+				(n as Label).autowrap_mode = TextServer.AUTOWRAP_OFF
+				n.custom_minimum_size = Vector2(56, 0)
+			row.add_child(n)
+		return row
+	var b := Button.new()
+	b.text = it["text"]
+	b.focus_mode = FOCUS_NONE
+	b.disabled = not it["on"]
+	b.add_theme_font_size_override("font_size", 14)
+	b.clip_text = true
+	if it["pressed"]:
+		b.add_theme_stylebox_override("normal", _box(Color(0.42, 0.31, 0.165), C_GOLD))
+		b.add_theme_color_override("font_color", Color(1.0, 0.878, 0.541))
+	b.pressed.connect(it["cb"])
+	return b
+
+
+func _refresh_actions() -> void:
+	var spec := _action_spec()
+	var sig := "%d/%d/%d/%d:" % [world.player, selected_kingdom, selected_region, world.wars.size()] + _spec_sig(spec)
+	if sig == actions_sig:
+		return
+	actions_sig = sig
+	for c in actions.get_children():
+		c.queue_free()
+	for it in spec:
+		actions.add_child(_make_spec_node(it))
+
+
+func _do_msg(action: Callable) -> void:
+	status_label.text = str(action.call())
+	_after_change()
+
+
+func _do_tax(level: int) -> void:
+	world.kingdoms[world.player].tax = level
+	status_label.text = ["Taxes lowered. The people rejoice, the treasury does not.", "Taxes set to the customary rate.", "Taxes raised. Gold flows in, but so does discontent."][level]
+	_after_change()
+
+
+func _do_stance(st: int) -> void:
+	world.kingdoms[world.player].stance = st
+	status_label.text = "Your armies will take the offensive." if st == 0 else "Your armies will hold the line and defend (+25% defence, no attacks)."
+	_after_change()
+
+
+func _do_rule(kid: int) -> void:
+	world.set_player(kid)
+	selected_kingdom = kid
+	map_view.selected_kingdom = kid
+	status_label.text = "Long live %s! Press > or Space to let time flow." % world.ruler_name(world.kingdoms[kid])
+	_after_change()

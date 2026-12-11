@@ -28,6 +28,11 @@ const FLAG := [
 	"....",
 	"....",
 ]
+const CROWN := [
+	"G.G.G",
+	"GGGGG",
+	"GGGGG",
+]
 const SWORDS := [
 	"S.....S",
 	".S...S.",

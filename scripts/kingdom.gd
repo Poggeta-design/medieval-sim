@@ -27,6 +27,12 @@ var founded := 0
 var fell := -1
 var arms_pattern := 0
 var arms_metal := 0
+var is_player := false
+var tax := 1
+var stance := 0
+var loan_months := 0
+var loan_payment := 0.0
+var last_offer := -100
 
 
 func display_name() -> String:

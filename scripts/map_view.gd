@@ -22,6 +22,7 @@ var _realm_tex: ImageTexture = null
 var _castle: ImageTexture
 var _flag: ImageTexture
 var _swords: ImageTexture
+var _crown: ImageTexture
 
 
 func _ready() -> void:
@@ -51,6 +52,7 @@ func _ready() -> void:
 	_castle = Sprites.texture(Sprites.CASTLE)
 	_flag = Sprites.texture(Sprites.FLAG)
 	_swords = Sprites.texture(Sprites.SWORDS)
+	_crown = Sprites.texture(Sprites.CROWN)
 	resized.connect(_layout)
 	_layout()
 
@@ -169,6 +171,8 @@ func _draw_overlay() -> void:
 		var flag_size := _flag.get_size() * s
 		var top_left := (cp - _castle.get_size() * s * 0.5).round()
 		_overlay.draw_texture_rect(_flag, Rect2(top_left, flag_size), false, k.color.lightened(0.15))
+		if k.is_player:
+			_draw_sprite(_crown, cp - Vector2(0, (_castle.get_size().y * 0.5 + 5) * s), s)
 
 	for k in world.kingdoms:
 		if not k.alive or k.regions.size() < 3:

@@ -25,6 +25,16 @@ A medieval world simulator built in Godot 4. Kingdoms rise, trade, ally, betray,
 - **War**: wars of conquest and reclamation, battles shaped by terrain, forts and commanders, provinces captured, capitals falling, peace treaties with tribute and truces.
 - **Upheaval**: unrest from foreign rule, instability, war weariness and overextension. Uprisings, peasant leagues, conquered peoples restoring their old realms, palace coups and civil wars that split realms in two.
 
+## Playing as a ruler (step 2)
+
+When a world is created you can pick a realm to rule, or just watch. Click a realm, then press **Rule this realm**.
+
+- **Your court** (select your own realm): set taxes (low, normal, high), choose whether your armies attack or hold the line, levy or disband troops, and develop or fortify the province you clicked.
+- **Diplomacy** (select another realm): send gifts, arrange royal marriages, propose or break alliances, open trade routes and declare war. Their opinion of you decides what they accept.
+- **Wars**: demand terms once you are winning, offer a truce, concede, or leave a war you joined as an ally.
+- **Decisions** pause the game: allies calling you to war, alliance and trade offers, enemies suing for peace, and court events such as plagues, restless nobles, mercenaries and loans.
+- If your realm falls, you can keep watching or pick a new realm.
+
 ## Code layout
 
 - `scripts/world.gd`: map generation and the monthly simulation.
@@ -34,7 +44,7 @@ A medieval world simulator built in Godot 4. Kingdoms rise, trade, ally, betray,
 
 ## Roadmap
 
-1. Core world simulation (this build)
-2. Play as a ruler
+1. Core world simulation (done)
+2. Play as a ruler (done)
 3. Battles and upheaval in more depth (moving armies, sieges)
 4. Polish: history chronicle, save/load, art, balancing

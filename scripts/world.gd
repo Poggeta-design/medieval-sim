@@ -46,6 +46,10 @@ var culture_names := {}
 var map_dirty := true
 var _adj := {}
 var _next_war_id := 0
+var player := -1
+var decisions: Array = []
+var marriages := {}
+var _next_decision := 0
 
 
 # ---------------------------------------------------------------- generation
@@ -61,6 +65,9 @@ func generate(s: int) -> void:
 	events.clear()
 	battles.clear()
 	culture_names.clear()
+	decisions.clear()
+	marriages.clear()
+	player = -1
 	_build_regions(s)
 	_assign_terrain(s)
 	_populate_regions()
@@ -494,6 +501,8 @@ func step_month() -> void:
 	_rulers()
 	_internal_strife()
 	_cleanup()
+	if player >= 0 and kingdoms[player].alive and decisions.is_empty() and rng.randf() < 0.035:
+		_player_event()
 	if month % 12 == 0:
 		_yearly()
 
@@ -518,7 +527,11 @@ func _economy(k) -> void:
 		pop += r.pop
 	income *= 1.0 + 0.08 * k.trade.size()
 	income *= 1.0 + k.stability * 0.05
+	income *= [0.8, 1.0, 1.25][k.tax]
 	k.income = income
+	if k.loan_months > 0:
+		k.loan_months -= 1
+		k.gold -= k.loan_payment
 	k.gold += income - k.troops * 0.35
 
 	k.max_manpower = pop * 0.08
@@ -532,10 +545,11 @@ func _economy(k) -> void:
 		k.war_exhaustion = minf(20.0, k.war_exhaustion + 0.1)
 	else:
 		k.war_exhaustion = maxf(0.0, k.war_exhaustion - 0.15)
-	var target_stab: float = 1.0 + (k.ruler.diplomacy - 0.5) * 2.0 - k.war_exhaustion * 0.15
+	var target_stab: float = 1.0 + (k.ruler.diplomacy - 0.5) * 2.0 - k.war_exhaustion * 0.15 + (1 - k.tax) * 0.6
 	k.stability = clampf(k.stability + (target_stab - k.stability) * 0.02, -3.0, 3.0)
 
-	_ai_spend(k, pop, at_war_now)
+	if not k.is_player:
+		_ai_spend(k, pop, at_war_now)
 
 
 func _threat(k) -> float:
@@ -607,7 +621,7 @@ func _update_unrest() -> void:
 			var r = regions[rid]
 			if r.owner != k.id:
 				continue
-			var target: float = 5.0 + over
+			var target: float = 5.0 + over + (k.tax - 1) * 10.0
 			if r.culture != k.culture:
 				target += 35.0
 			target += -k.stability * 8.0 + k.war_exhaustion * 1.5 + r.devastation * 25.0
@@ -714,7 +728,7 @@ func _diplomacy() -> void:
 
 	alive.shuffle()
 	for k in alive:
-		if k.alive:
+		if k.alive and not k.is_player:
 			_ai_diplomacy(k)
 
 
@@ -740,7 +754,11 @@ func _ai_diplomacy(k) -> void:
 			if sc > best_score:
 				best_score = sc
 				best = o
-		if best != null and rng.randf() < 0.6:
+		if best != null and best.is_player:
+			if month - k.last_offer > 24 and not _has_pending("alliance_offer", k.id):
+				k.last_offer = month
+				_push_decision("alliance_offer", "An offer of alliance", "Envoys of the %s propose a sworn alliance with your realm. Allies are called to each other's wars." % k.display_name(), ["Swear the alliance", "Politely decline"], {"k": k.id})
+		elif best != null and rng.randf() < 0.6:
 			k.allies.append(best.id)
 			best.allies.append(k.id)
 			if rng.randf() < 0.4:
@@ -759,9 +777,14 @@ func _ai_diplomacy(k) -> void:
 				cands.append(o)
 		if not cands.is_empty():
 			var o = cands[rng.randi() % cands.size()]
-			k.trade.append(o.id)
-			o.trade.append(k.id)
-			log_event("Merchants of the %s and the %s open a trade route." % [k.display_name(), o.display_name()], "trade", [k.id, o.id])
+			if o.is_player:
+				if month - k.last_offer > 24 and not _has_pending("trade_offer", k.id):
+					k.last_offer = month
+					_push_decision("trade_offer", "Merchants at the gate", "Merchants of the %s ask to open a trade route with your realm. Each route raises your income by 8%%." % k.display_name(), ["Open the route", "Turn them away"], {"k": k.id})
+			else:
+				k.trade.append(o.id)
+				o.trade.append(k.id)
+				log_event("Merchants of the %s and the %s open a trade route." % [k.display_name(), o.display_name()], "trade", [k.id, o.id])
 
 	# Consider war.
 	var leading := 0
@@ -858,6 +881,9 @@ func declare_war(att, def, reason: String, call_allies: bool) -> void:
 		var ally = kingdoms[aid]
 		if not ally.alive or aid == att.id or aid in w.attackers or aid in w.defenders:
 			continue
+		if ally.is_player:
+			_push_decision("ally_call", "Your ally calls for aid", "The %s has attacked your ally, the %s. Will you honour the alliance and join the war?" % [att.display_name(), def.display_name()], ["Honour the alliance (join the war)", "Refuse (the alliance will break)"], {"w": w.id, "side": -1, "ally": def.id})
+			continue
 		if rng.randf() < 0.5 + ally.ruler.honor * 0.5:
 			w.defenders.append(aid)
 			log_event("The %s honours its alliance and joins the war against the %s." % [ally.display_name(), att.display_name()], "war", [aid, att.id])
@@ -868,6 +894,9 @@ func declare_war(att, def, reason: String, call_allies: bool) -> void:
 	for aid in att.allies.duplicate():
 		var ally = kingdoms[aid]
 		if not ally.alive or aid in w.attackers or aid in w.defenders or aid in def.allies:
+			continue
+		if ally.is_player:
+			_push_decision("ally_call", "Your ally marches to war", "Your ally, the %s, has declared war on the %s and asks you to join. Refusing an offensive war costs nothing but goodwill." % [att.display_name(), def.display_name()], ["Join the war", "Stay out of it"], {"w": w.id, "side": 1, "ally": att.id})
 			continue
 		if rng.randf() < opinion(aid, att.id) / 100.0 + ally.ruler.ambition * 0.5:
 			w.attackers.append(aid)
@@ -899,6 +928,8 @@ func _war_turn(w, side: int) -> void:
 
 	var options: Array = []
 	for kid in us:
+		if kingdoms[kid].is_player and kingdoms[kid].stance == 1:
+			continue
 		for rid in kingdoms[kid].regions:
 			for nid in regions[rid].neighbors:
 				var o: int = regions[nid].owner
@@ -930,6 +961,8 @@ func _war_turn(w, side: int) -> void:
 
 	var att_power: float = att_force * (0.8 + attacker.ruler.martial * 0.4) * rng.randf_range(0.7, 1.3)
 	var def_power: float = def_force * TERRAIN_DEFENSE[target.terrain] * (1.0 + target.fort * 0.15) * (0.8 + defender.ruler.martial * 0.4) * rng.randf_range(0.7, 1.3)
+	if defender.is_player and defender.stance == 1:
+		def_power *= 1.25
 	var att_wins := att_power > def_power
 	var lose_frac := rng.randf_range(0.15, 0.3)
 	var win_frac := rng.randf_range(0.05, 0.12)
@@ -986,6 +1019,7 @@ func _check_peace(w) -> void:
 	elif dur > 120:
 		_end_war(w, 0)
 	else:
+		_maybe_offer_peace(w)
 		# Allies may sue for a separate peace.
 		for side in [w.attackers, w.defenders]:
 			for kid in side.duplicate():
@@ -1068,6 +1102,11 @@ func _destroy(k, by: int) -> void:
 		o.allies.erase(k.id)
 		o.trade.erase(k.id)
 	log_event("The %s has fallen, conquered by the %s." % [k.display_name(), kname(by)], "fall", [k.id, by])
+	if k.id == player:
+		k.is_player = false
+		player = -1
+		decisions.clear()
+		_push_decision("fallen", "Your reign is over", "The %s has fallen to the %s. Its banners are torn down and its name passes into the chronicles." % [k.display_name(), kname(by)], ["Watch the world go on", "Rule another realm"], {})
 
 
 func _update_rank(k, announce: bool) -> void:
@@ -1221,3 +1260,368 @@ func _yearly() -> void:
 			var r = regions[rid]
 			if r.culture != k.culture and r.unrest < 30.0 and rng.randf() < 0.02:
 				r.culture = k.culture
+
+
+# ---------------------------------------------------------------- the player's realm
+
+func set_player(kid: int) -> void:
+	if player >= 0:
+		kingdoms[player].is_player = false
+	player = kid
+	decisions.clear()
+	if kid >= 0:
+		kingdoms[kid].is_player = true
+		log_event("%s takes up the rule of the %s. A new chapter begins." % [ruler_name(kingdoms[kid]), kname(kid)], "rise", [kid])
+
+
+func war_by_id(wid: int):
+	for w in wars:
+		if w.id == wid:
+			return w
+	return null
+
+
+func _push_decision(kind: String, title: String, text: String, options: Array, data: Dictionary) -> void:
+	decisions.append({"id": _next_decision, "kind": kind, "title": title, "text": text, "options": options, "data": data})
+	_next_decision += 1
+
+
+func _has_pending(kind: String, kid: int) -> bool:
+	for d in decisions:
+		if d["kind"] == kind and int(d["data"].get("k", -1)) == kid:
+			return true
+	return false
+
+
+func _maybe_offer_peace(w) -> void:
+	if player < 0:
+		return
+	var player_side := 0
+	if w.att_leader == player:
+		player_side = 1
+	elif w.def_leader == player:
+		player_side = -1
+	if player_side == 0:
+		return
+	var foe = kingdoms[w.def_leader if player_side == 1 else w.att_leader]
+	var ps: float = w.score * player_side
+	if foe.war_exhaustion > 6.0 and ps > 10.0 and rng.randf() < 0.04:
+		for d in decisions:
+			if d["kind"] == "peace_offer" and int(d["data"]["w"]) == w.id:
+				return
+		var tribute := int(clampf(foe.gold * 0.5, 10.0, 80.0))
+		_push_decision("peace_offer", "Envoys sue for peace", "The %s is weary of the %s and offers peace, with %d gold in tribute." % [foe.display_name(), w.name, tribute], ["Accept their surrender", "Fight on"], {"w": w.id})
+
+
+## Apply the player's answer to a pending decision.
+func resolve_decision(d: Dictionary, choice: int) -> void:
+	decisions.erase(d)
+	var data: Dictionary = d["data"]
+	var p = kingdoms[player] if player >= 0 else null
+	match d["kind"]:
+		"alliance_offer":
+			var o = kingdoms[data["k"]]
+			if p == null or not o.alive:
+				return
+			if choice == 0 and p.allies.size() < 3 and not at_war(p.id, o.id):
+				p.allies.append(o.id)
+				o.allies.append(p.id)
+				add_opinion(p.id, o.id, 10.0)
+				log_event("The %s and the %s swear an alliance." % [p.display_name(), o.display_name()], "alliance", [p.id, o.id])
+			else:
+				add_opinion(p.id, o.id, -10.0)
+		"trade_offer":
+			var o = kingdoms[data["k"]]
+			if p == null or not o.alive:
+				return
+			if choice == 0 and not o.id in p.trade:
+				p.trade.append(o.id)
+				o.trade.append(p.id)
+				log_event("Merchants of the %s and the %s open a trade route." % [o.display_name(), p.display_name()], "trade", [p.id, o.id])
+			elif choice != 0:
+				add_opinion(p.id, o.id, -5.0)
+		"ally_call":
+			var w = war_by_id(int(data["w"]))
+			var ally = kingdoms[data["ally"]]
+			if p == null or w == null:
+				return
+			if choice == 0:
+				var side: Array = w.defenders if int(data["side"]) == -1 else w.attackers
+				var other: Array = w.attackers if int(data["side"]) == -1 else w.defenders
+				if not p.id in side and not p.id in other:
+					side.append(p.id)
+					add_opinion(p.id, ally.id, 15.0)
+					log_event("The %s answers the call and joins the %s." % [p.display_name(), w.name], "war", [p.id, ally.id])
+			elif int(data["side"]) == -1:
+				_break_alliance(p.id, ally.id)
+				add_opinion(p.id, ally.id, -40.0)
+				p.stability -= 0.5
+				log_event("The %s abandons its ally, the %s, in its hour of need." % [p.display_name(), ally.display_name()], "alliance", [p.id, ally.id])
+			else:
+				add_opinion(p.id, ally.id, -10.0)
+		"peace_offer":
+			var w = war_by_id(int(data["w"]))
+			if w == null or choice != 0:
+				return
+			_end_war(w, 1 if w.att_leader == player else -1)
+		"event":
+			_resolve_event(data, choice)
+
+
+# ---------------------------------------------------------------- court events
+
+func _player_event() -> void:
+	var p = kingdoms[player]
+	if p.regions.is_empty():
+		return
+	var r = regions[p.regions[rng.randi() % p.regions.size()]]
+	var roll := rng.randi_range(0, 7)
+	match roll:
+		0:
+			_push_decision("event", "The nobles grow restless", "Your great lords demand new privileges in return for their loyalty.", ["Grant them (+1 stability, -40 gold)", "Refuse (-1 stability)"], {"e": "nobles"})
+		1:
+			_push_decision("event", "Plague in %s" % r.name, "A pestilence has broken out in %s. The physicians beg for coin to quarantine the province." % r.name, ["Pay for a quarantine (-40 gold, few deaths)", "Pray for deliverance (many deaths, unrest)"], {"e": "plague", "r": r.id})
+		2:
+			_push_decision("event", "A bountiful harvest", "The granaries overflow after the finest harvest in living memory.", ["Sell the surplus (+60 gold)", "Hold a great feast (+0.5 stability, unrest falls)"], {"e": "harvest"})
+		3:
+			_push_decision("event", "A sellsword captain", "A famous mercenary captain offers his company of 3,000 veterans.", ["Hire them (-70 gold, +3,000 men)", "Send him away"], {"e": "mercs"})
+		4:
+			_push_decision("event", "A preacher in %s" % r.name, "A fiery preacher in %s rails against your court and the people flock to hear him." % r.name, ["Arrest him (+0.3 stability, unrest rises there)", "Let him preach (-0.5 stability, unrest falls there)"], {"e": "preacher", "r": r.id})
+		5:
+			_push_decision("event", "The merchant guild", "The merchant guild offers a loan of 150 gold, repaid at 4 gold a month for four years.", ["Take the loan", "Decline"], {"e": "loan"})
+		6:
+			var raider = null
+			for o in _adj.get(p.id, {}).keys():
+				if opinion(p.id, o) < 0.0:
+					raider = kingdoms[o]
+					break
+			if raider == null:
+				return
+			_push_decision("event", "Border raid", "Riders from the %s have burned villages in %s." % [raider.display_name(), r.name], ["Retaliate (lose some men, they respect you more)", "Let it pass (-0.3 stability)"], {"e": "raid", "r": r.id, "k": raider.id})
+		_:
+			_push_decision("event", "A wandering scholar", "A learned scholar offers to serve at your court, for a price.", ["Fund his works (-50 gold, +1 development in the capital)", "Decline"], {"e": "scholar"})
+
+
+func _resolve_event(data: Dictionary, choice: int) -> void:
+	if player < 0:
+		return
+	var p = kingdoms[player]
+	var r = regions[data["r"]] if data.has("r") else null
+	match str(data["e"]):
+		"nobles":
+			if choice == 0:
+				p.stability = minf(3.0, p.stability + 1.0)
+				p.gold -= 40.0
+			else:
+				p.stability -= 1.0
+		"plague":
+			if choice == 0:
+				p.gold -= 40.0
+				r.pop *= 0.95
+			else:
+				r.pop *= 0.8
+				r.unrest = minf(100.0, r.unrest + 20.0)
+		"harvest":
+			if choice == 0:
+				p.gold += 60.0
+			else:
+				p.stability = minf(3.0, p.stability + 0.5)
+				for rid in p.regions:
+					regions[rid].unrest = maxf(0.0, regions[rid].unrest - 15.0)
+		"mercs":
+			if choice == 0:
+				p.gold -= 70.0
+				p.troops += 3.0
+		"preacher":
+			if choice == 0:
+				p.stability = minf(3.0, p.stability + 0.3)
+				r.unrest = minf(100.0, r.unrest + 15.0)
+			else:
+				p.stability -= 0.5
+				r.unrest = maxf(0.0, r.unrest - 10.0)
+		"loan":
+			if choice == 0:
+				p.gold += 150.0
+				p.loan_months += 48
+				p.loan_payment = 4.0
+		"raid":
+			if choice == 0:
+				p.troops = maxf(0.0, p.troops - 0.4)
+				add_opinion(p.id, int(data["k"]), -10.0)
+				kingdoms[data["k"]].troops = maxf(0.0, kingdoms[data["k"]].troops - 0.6)
+			else:
+				p.stability -= 0.3
+				r.devastation = minf(1.0, r.devastation + 0.2)
+		"scholar":
+			if choice == 0:
+				p.gold -= 50.0
+				regions[p.capital].dev = mini(10, regions[p.capital].dev + 1)
+
+
+# ---------------------------------------------------------------- player actions
+# Each returns a short message describing what happened.
+
+const RECRUIT_COST := 3.0
+
+
+func develop_cost(rid: int) -> float:
+	return 40.0 + regions[rid].dev * 20.0
+
+
+func fort_cost(rid: int) -> float:
+	return 80.0 * (regions[rid].fort + 1)
+
+
+func act_recruit() -> String:
+	var p = kingdoms[player]
+	var amt: float = minf(1.0, p.manpower)
+	if amt < 0.1:
+		return "There are no more men to levy. Wait for your reserves to refill."
+	if p.gold < amt * RECRUIT_COST:
+		return "The treasury cannot pay for more soldiers."
+	p.troops += amt
+	p.manpower -= amt
+	p.gold -= amt * RECRUIT_COST
+	return "%d men answer your call to arms." % int(amt * 1000)
+
+
+func act_disband() -> String:
+	var p = kingdoms[player]
+	if p.troops < 1.0:
+		return "Your army is already too small."
+	p.troops -= 1.0
+	p.manpower = minf(p.max_manpower, p.manpower + 0.8)
+	return "1,000 men return to their fields."
+
+
+func act_develop(rid: int) -> String:
+	var p = kingdoms[player]
+	var r = regions[rid]
+	var cost := develop_cost(rid)
+	if r.dev >= 10:
+		return "%s is as developed as it can be." % r.name
+	if p.gold < cost:
+		return "You need %d gold." % int(cost)
+	p.gold -= cost
+	r.dev += 1
+	return "Markets and mills rise in %s (development %d)." % [r.name, r.dev]
+
+
+func act_fort(rid: int) -> String:
+	var p = kingdoms[player]
+	var r = regions[rid]
+	var cost := fort_cost(rid)
+	if r.fort >= 3:
+		return "%s is already a fortress." % r.name
+	if p.gold < cost:
+		return "You need %d gold." % int(cost)
+	p.gold -= cost
+	r.fort += 1
+	return "New walls rise around %s (fort level %d)." % [r.name, r.fort]
+
+
+func act_gift(kid: int) -> String:
+	var p = kingdoms[player]
+	if p.gold < 50.0:
+		return "You need 50 gold for a worthy gift."
+	p.gold -= 50.0
+	kingdoms[kid].gold += 50.0
+	add_opinion(player, kid, 15.0)
+	return "The %s receives your gift warmly." % kname(kid)
+
+
+func act_alliance(kid: int) -> String:
+	var p = kingdoms[player]
+	var o = kingdoms[kid]
+	if at_war(player, kid):
+		return "You cannot ally with an enemy."
+	if o.allies.size() >= 2:
+		return "The %s already has as many allies as it wants." % o.display_name()
+	if opinion(player, kid) < 20.0:
+		return "The %s does not trust you enough (opinion %d, needs 20)." % [o.display_name(), int(opinion(player, kid))]
+	p.allies.append(kid)
+	o.allies.append(player)
+	log_event("The %s and the %s swear an alliance." % [p.display_name(), o.display_name()], "alliance", [player, kid])
+	return "The alliance is sworn."
+
+
+func act_break_alliance(kid: int) -> String:
+	_break_alliance(player, kid)
+	add_opinion(player, kid, -40.0)
+	log_event("The %s renounces its alliance with the %s." % [kname(player), kname(kid)], "alliance", [player, kid])
+	return "The alliance is broken."
+
+
+func act_trade(kid: int) -> String:
+	var p = kingdoms[player]
+	var o = kingdoms[kid]
+	if p.trade.size() >= 4 or o.trade.size() >= 3:
+		return "Neither side can support another trade route."
+	if opinion(player, kid) < 0.0:
+		return "Their merchants refuse to deal with you (opinion %d, needs 0)." % int(opinion(player, kid))
+	p.trade.append(kid)
+	o.trade.append(player)
+	log_event("Merchants of the %s and the %s open a trade route." % [p.display_name(), o.display_name()], "trade", [player, kid])
+	return "A trade route opens."
+
+
+func act_marriage(kid: int) -> String:
+	var key := _key(player, kid)
+	if marriages.has(key):
+		return "Your houses are already joined by marriage."
+	if opinion(player, kid) < 30.0 and not kid in kingdoms[player].allies:
+		return "They will only consider a marriage with a friend or ally (opinion 30)."
+	marriages[key] = month
+	add_opinion(player, kid, 25.0)
+	log_event("A royal wedding joins House %s and House %s." % [kingdoms[player].ruler.dynasty, kingdoms[kid].ruler.dynasty], "alliance", [player, kid])
+	return "The bells ring for a royal wedding."
+
+
+func act_declare_war(kid: int) -> String:
+	var p = kingdoms[player]
+	var o = kingdoms[kid]
+	if at_war(player, kid):
+		return "You are already at war."
+	if has_truce(player, kid):
+		return "You are bound by a truce until %s." % date_str(int(p.truces[kid]))
+	var reason := "conquest"
+	if kid in p.allies:
+		reason = "betrayal"
+	else:
+		for rid in o.regions:
+			if regions[rid].culture == p.culture:
+				reason = "claims"
+				break
+	declare_war(p, o, reason, true)
+	return "The war banners are raised."
+
+
+func act_peace(w, mode: String) -> String:
+	var side := 1 if w.att_leader == player else -1
+	var ps: float = w.score * side
+	var foe = kingdoms[w.def_leader if side == 1 else w.att_leader]
+	match mode:
+		"demand":
+			if ps < 25.0:
+				return "You have not won enough to dictate terms."
+			_end_war(w, side)
+			return "The %s submits to your terms." % foe.display_name()
+		"white":
+			if ps < -10.0 or (ps < 5.0 and foe.war_exhaustion < 4.0):
+				return "The %s refuses. They believe they are winning." % foe.display_name()
+			_end_war(w, 0)
+			return "A truce is signed."
+		"concede":
+			_end_war(w, -side)
+			return "You yield to the %s." % foe.display_name()
+		"leave":
+			var others: Array = w.defenders if player in w.attackers else w.attackers
+			for e in others:
+				kingdoms[player].truces[e] = month + 24
+				kingdoms[e].truces[player] = month + 24
+			w.attackers.erase(player)
+			w.defenders.erase(player)
+			kingdoms[player].stability -= 0.5
+			log_event("The %s makes a separate peace and leaves the %s." % [kname(player), w.name], "peace", [player])
+			return "You withdraw from the war."
+	return ""
