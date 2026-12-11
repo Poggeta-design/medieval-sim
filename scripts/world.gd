@@ -159,6 +159,9 @@ func _assign_terrain(s: int) -> void:
 		var e: float = elev.get_noise_2d(c.x, c.y) - d * d * 0.45
 		if r.cell_count == 0:
 			e = -99.0
+		# Keep a ring of sea around the world so land never runs off the map edge.
+		if c.x < 14.0 or c.y < 12.0 or c.x > W - 14.0 or c.y > H - 12.0:
+			e = -50.0
 		e_vals.append([e, r.id])
 	e_vals.sort_custom(func(a, b): return a[0] < b[0])
 	var n := e_vals.size()
