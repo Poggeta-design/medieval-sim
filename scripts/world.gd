@@ -149,6 +149,14 @@ func _assign_terrain(s: int) -> void:
 	moist.seed = s + 31
 	moist.frequency = 0.02
 
+	var edge_regions := {}
+	for x in W:
+		edge_regions[cell_region[x]] = true
+		edge_regions[cell_region[(H - 1) * W + x]] = true
+	for y in H:
+		edge_regions[cell_region[y * W]] = true
+		edge_regions[cell_region[y * W + W - 1]] = true
+
 	# Rank regions by elevation so the land/sea ratio is always sensible.
 	var e_vals: Array = []
 	for r in regions:
@@ -160,7 +168,7 @@ func _assign_terrain(s: int) -> void:
 		if r.cell_count == 0:
 			e = -99.0
 		# Keep a ring of sea around the world so land never runs off the map edge.
-		if c.x < 14.0 or c.y < 12.0 or c.x > W - 14.0 or c.y > H - 12.0:
+		if edge_regions.has(r.id):
 			e = -50.0
 		e_vals.append([e, r.id])
 	e_vals.sort_custom(func(a, b): return a[0] < b[0])
@@ -169,7 +177,7 @@ func _assign_terrain(s: int) -> void:
 	for i in n:
 		var r = regions[e_vals[i][1]]
 		var frac := float(i) / n
-		if frac < 0.36:
+		if frac < 0.43 or edge_regions.has(r.id):
 			r.terrain = WATER
 		elif frac > 0.93:
 			r.terrain = MOUNTAINS
