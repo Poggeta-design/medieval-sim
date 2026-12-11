@@ -25,6 +25,8 @@ var truces := {}
 var regnal := {}
 var founded := 0
 var fell := -1
+var arms_pattern := 0
+var arms_metal := 0
 
 
 func display_name() -> String:

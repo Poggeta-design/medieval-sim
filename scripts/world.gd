@@ -299,6 +299,8 @@ func _new_kingdom(kname: String, culture: int):
 	if culture < 0:
 		culture_names[k.id] = kname
 	k.color = _pick_color()
+	k.arms_pattern = rng.randi_range(0, 8)
+	k.arms_metal = rng.randi_range(0, 1)
 	k.founded = month
 	kingdoms.append(k)
 	_crown(k, _new_ruler(Names.dynasty(rng)))

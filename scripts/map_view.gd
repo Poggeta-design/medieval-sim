@@ -1,129 +1,152 @@
 extends Control
-## Draws the political map, capitals, battles and realm names.
+## The map: a pixel-art terrain layer, a shader that paints realm colours and
+## borders on top, and an overlay with castles, battles and realm names.
 
 signal region_clicked(rid: int)
 signal region_hovered(rid: int)
 
 const World = preload("res://scripts/world.gd")
+const TerrainArt = preload("res://scripts/terrain_art.gd")
+const Sprites = preload("res://scripts/sprites.gd")
+const MAP_SHADER = preload("res://scripts/map.gdshader")
 
 var world = null
 var selected_kingdom := -1
-var _tex: ImageTexture = null
-var _data := PackedByteArray()
-var _right := PackedInt32Array()
-var _down := PackedInt32Array()
+var hovered_region := -1
+var label_font: Font = null
+
+var _map_rect: TextureRect
+var _overlay: Control
+var _mat: ShaderMaterial
+var _realm_tex: ImageTexture = null
+var _castle: ImageTexture
+var _flag: ImageTexture
+var _swords: ImageTexture
+
+
+func _ready() -> void:
+	clip_contents = true
+	mouse_filter = MOUSE_FILTER_STOP
+	_map_rect = TextureRect.new()
+	_map_rect.set_anchors_preset(PRESET_FULL_RECT)
+	_map_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_map_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_map_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_map_rect.mouse_filter = MOUSE_FILTER_IGNORE
+	add_child(_map_rect)
+	_mat = ShaderMaterial.new()
+	_mat.shader = MAP_SHADER
+	_map_rect.material = _mat
+
+	_overlay = Control.new()
+	_overlay.set_anchors_preset(PRESET_FULL_RECT)
+	_overlay.mouse_filter = MOUSE_FILTER_IGNORE
+	_overlay.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	add_child(_overlay)
+	_overlay.draw.connect(_draw_overlay)
+
+	_castle = Sprites.texture(Sprites.CASTLE)
+	_flag = Sprites.texture(Sprites.FLAG)
+	_swords = Sprites.texture(Sprites.SWORDS)
 
 
 func setup(w) -> void:
 	world = w
-	var total := World.W * World.H
-	_right.resize(total)
-	_down.resize(total)
+	_map_rect.texture = ImageTexture.create_from_image(TerrainArt.build(world))
+
 	var cr: PackedInt32Array = world.cell_region
-	for y in World.H:
-		for x in World.W:
-			var i := y * World.W + x
-			_right[i] = cr[i + 1] if x + 1 < World.W else -1
-			_down[i] = cr[i + World.W] if y + 1 < World.H else -1
-	_tex = null
+	var bytes := PackedByteArray()
+	bytes.resize(World.W * World.H * 4)
+	for i in World.W * World.H:
+		var id := cr[i]
+		bytes[i * 4] = id & 255
+		bytes[i * 4 + 1] = (id >> 8) & 255
+		bytes[i * 4 + 2] = 0
+		bytes[i * 4 + 3] = 255
+	var rimg := Image.create_from_data(World.W, World.H, false, Image.FORMAT_RGBA8, bytes)
+	_mat.set_shader_parameter("region_tex", ImageTexture.create_from_image(rimg))
+	_mat.set_shader_parameter("grid", Vector2(World.W, World.H))
+	_mat.set_shader_parameter("art", Vector2(TerrainArt.AW, TerrainArt.AH))
+	_realm_tex = null
 	refresh()
 
 
+## Re-upload who owns what. Cheap: one pixel per region.
 func refresh() -> void:
 	if world == null:
 		return
-	var nreg: int = world.regions.size()
-	var owners := PackedInt32Array()
-	owners.resize(nreg)
-	# Per region: base colour, inner-border colour, realm-border colour.
-	var cols := PackedByteArray()
-	cols.resize(nreg * 9)
+	var n: int = world.regions.size()
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2 * 4)
 	for r in world.regions:
-		var o: int = -2 if r.terrain == World.WATER else r.owner
-		owners[r.id] = o
-		var c: Color = World.TERRAIN_COLORS[r.terrain]
+		var o: int = -1 if r.terrain == World.WATER else r.owner
+		var c := Color(0, 0, 0)
 		if o >= 0:
-			var kc: Color = world.kingdoms[o].color
-			c = kc.lerp(c, 0.3)
-			if r.terrain == World.MOUNTAINS:
-				c = c.darkened(0.2)
-			elif r.terrain == World.FOREST:
-				c = c.darkened(0.12)
-			elif r.terrain == World.HILLS:
-				c = c.darkened(0.08)
-			if o == selected_kingdom:
-				c = c.lightened(0.3)
-		var shades := [c, c.darkened(0.12), c.darkened(0.6)]
-		for s in 3:
-			var sc: Color = shades[s]
-			var b: int = r.id * 9 + s * 3
-			cols[b] = sc.r8
-			cols[b + 1] = sc.g8
-			cols[b + 2] = sc.b8
-
-	var total := World.W * World.H
-	_data.resize(total * 3)
-	var cr: PackedInt32Array = world.cell_region
-	for i in total:
-		var reg := cr[i]
-		var o := owners[reg]
-		var level := 0
-		var rr := _right[i]
-		if rr >= 0 and rr != reg:
-			if owners[rr] != o:
-				level = 2
-			elif o != -2:
-				level = 1
-		var dd := _down[i]
-		if dd >= 0 and dd != reg:
-			if owners[dd] != o:
-				level = 2
-			elif o != -2 and level == 0:
-				level = 1
-		var src := reg * 9 + level * 3
-		var j := i * 3
-		_data[j] = cols[src]
-		_data[j + 1] = cols[src + 1]
-		_data[j + 2] = cols[src + 2]
-
-	var img := Image.create_from_data(World.W, World.H, false, Image.FORMAT_RGB8, _data)
-	if _tex == null:
-		_tex = ImageTexture.create_from_image(img)
+			c = world.kingdoms[o].color
+		var i: int = r.id * 4
+		bytes[i] = c.r8
+		bytes[i + 1] = c.g8
+		bytes[i + 2] = c.b8
+		bytes[i + 3] = 255
+		var j: int = (n + r.id) * 4
+		bytes[j] = (o + 1) & 255
+		bytes[j + 1] = ((o + 1) >> 8) & 255
+		bytes[j + 2] = 0
+		bytes[j + 3] = 255
+	var img := Image.create_from_data(n, 2, false, Image.FORMAT_RGBA8, bytes)
+	if _realm_tex == null:
+		_realm_tex = ImageTexture.create_from_image(img)
+		_mat.set_shader_parameter("realm_tex", _realm_tex)
 	else:
-		_tex.update(img)
-	queue_redraw()
+		_realm_tex.update(img)
+	_mat.set_shader_parameter("selected", selected_kingdom)
+	_mat.set_shader_parameter("hovered", hovered_region)
+	_overlay.queue_redraw()
+
+
+func redraw_overlay() -> void:
+	_overlay.queue_redraw()
+
+
+func set_hovered(rid: int) -> void:
+	hovered_region = rid
+	_mat.set_shader_parameter("hovered", rid)
+
+
+func _art_scale() -> float:
+	return size.x / float(TerrainArt.AW)
 
 
 func _to_screen(cell_pos: Vector2) -> Vector2:
 	return (cell_pos + Vector2(0.5, 0.5)) * Vector2(size.x / World.W, size.y / World.H)
 
 
-func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.1, 0.1, 0.12))
-	if _tex == null or world == null:
-		return
-	draw_texture_rect(_tex, Rect2(Vector2.ZERO, size), false)
-	var font := get_theme_default_font()
+func _draw_sprite(tex: Texture2D, center: Vector2, s: float, modulate_color: Color = Color.WHITE) -> void:
+	var sz := tex.get_size() * s
+	_overlay.draw_texture_rect(tex, Rect2((center - sz * 0.5).round(), sz), false, modulate_color)
 
-	# Battles of the last few months: crossed swords, fading with age.
+
+func _draw_overlay() -> void:
+	if world == null:
+		return
+	var s := maxf(1.0, round(_art_scale()))
+	var font: Font = label_font if label_font != null else get_theme_default_font()
+
 	for b in world.battles:
 		var age: int = world.month - int(b["m"])
 		if age > 2:
 			continue
 		var p := _to_screen(world.regions[b["r"]].center)
-		var a := 1.0 - age * 0.3
-		var col := Color(1.0, 0.25, 0.15, a) if b["won"] else Color(1.0, 0.85, 0.3, a)
-		draw_line(p + Vector2(-6, -6), p + Vector2(6, 6), Color(0, 0, 0, a), 4.0)
-		draw_line(p + Vector2(6, -6), p + Vector2(-6, 6), Color(0, 0, 0, a), 4.0)
-		draw_line(p + Vector2(-6, -6), p + Vector2(6, 6), col, 2.0)
-		draw_line(p + Vector2(6, -6), p + Vector2(-6, 6), col, 2.0)
+		_draw_sprite(_swords, p, s, Color(1, 1, 1, 1.0 - age * 0.3))
 
 	for k in world.kingdoms:
 		if not k.alive or k.capital < 0:
 			continue
-		var cp := _to_screen(world.regions[k.capital].center)
-		draw_circle(cp, 5.0, Color.BLACK)
-		draw_circle(cp, 3.5, Color(1.0, 0.85, 0.25))
+		var cp := _to_screen(world.regions[k.capital].center) - Vector2(0, 4 * s)
+		_draw_sprite(_castle, cp, s)
+		var flag_size := _flag.get_size() * s
+		var top_left := (cp - _castle.get_size() * s * 0.5).round()
+		_overlay.draw_texture_rect(_flag, Rect2(top_left, flag_size), false, k.color.lightened(0.15))
 
 	for k in world.kingdoms:
 		if not k.alive or k.regions.size() < 3:
@@ -132,11 +155,14 @@ func _draw() -> void:
 		for rid in k.regions:
 			sum += world.regions[rid].center
 		var p := _to_screen(sum / float(k.regions.size()))
-		var fs := clampi(10 + int(k.regions.size() / 2), 11, 24)
-		var txt: String = str(k.name).to_upper()
-		var pos := p - Vector2(160, -fs * 0.35)
-		draw_string_outline(font, pos, txt, HORIZONTAL_ALIGNMENT_CENTER, 320, fs, 5, Color(0, 0, 0, 0.7))
-		draw_string(font, pos, txt, HORIZONTAL_ALIGNMENT_CENTER, 320, fs, Color(1, 1, 1, 0.95))
+		var fs := clampi(14 + int(k.regions.size() / 2), 16, 34)
+		var txt: String = str(k.name)
+		var pos := p + Vector2(-200, fs * 0.3)
+		var col := Color(1.0, 0.96, 0.86, 0.95)
+		if k.id == selected_kingdom:
+			col = Color(1.0, 0.88, 0.45)
+		_overlay.draw_string_outline(font, pos, txt, HORIZONTAL_ALIGNMENT_CENTER, 400, fs, 6, Color(0.08, 0.05, 0.03, 0.85))
+		_overlay.draw_string(font, pos, txt, HORIZONTAL_ALIGNMENT_CENTER, 400, fs, col)
 
 
 func _region_at(p: Vector2) -> int:
@@ -154,4 +180,7 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	var mm := event as InputEventMouseMotion
 	if mm != null:
-		region_hovered.emit(_region_at(mm.position))
+		var rid := _region_at(mm.position)
+		if rid != hovered_region:
+			set_hovered(rid)
+			region_hovered.emit(rid)
