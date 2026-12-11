@@ -27,8 +27,12 @@ var _swords: ImageTexture
 func _ready() -> void:
 	clip_contents = true
 	mouse_filter = MOUSE_FILTER_STOP
+	var sea := ColorRect.new()
+	sea.color = Color("#1d3857")
+	sea.set_anchors_preset(PRESET_FULL_RECT)
+	sea.mouse_filter = MOUSE_FILTER_IGNORE
+	add_child(sea)
 	_map_rect = TextureRect.new()
-	_map_rect.set_anchors_preset(PRESET_FULL_RECT)
 	_map_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_map_rect.stretch_mode = TextureRect.STRETCH_SCALE
 	_map_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -39,7 +43,6 @@ func _ready() -> void:
 	_map_rect.material = _mat
 
 	_overlay = Control.new()
-	_overlay.set_anchors_preset(PRESET_FULL_RECT)
 	_overlay.mouse_filter = MOUSE_FILTER_IGNORE
 	_overlay.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	add_child(_overlay)
@@ -48,6 +51,24 @@ func _ready() -> void:
 	_castle = Sprites.texture(Sprites.CASTLE)
 	_flag = Sprites.texture(Sprites.FLAG)
 	_swords = Sprites.texture(Sprites.SWORDS)
+	resized.connect(_layout)
+	_layout()
+
+
+## Fit the map inside this control, keeping its aspect ratio (sea fills the rest).
+func _layout() -> void:
+	var aspect := float(TerrainArt.AW) / TerrainArt.AH
+	var w := size.x
+	var h := w / aspect
+	if h > size.y:
+		h = size.y
+		w = h * aspect
+	var r := Rect2(((size - Vector2(w, h)) * 0.5).floor(), Vector2(w, h).floor())
+	for c in [_map_rect, _overlay]:
+		c.position = r.position
+		c.size = r.size
+	if _overlay != null:
+		_overlay.queue_redraw()
 
 
 func setup(w) -> void:
@@ -114,11 +135,12 @@ func set_hovered(rid: int) -> void:
 
 
 func _art_scale() -> float:
-	return size.x / float(TerrainArt.AW)
+	return _overlay.size.x / float(TerrainArt.AW)
 
 
+## Overlay-local position of a map cell coordinate.
 func _to_screen(cell_pos: Vector2) -> Vector2:
-	return (cell_pos + Vector2(0.5, 0.5)) * Vector2(size.x / World.W, size.y / World.H)
+	return (cell_pos + Vector2(0.5, 0.5)) * Vector2(_overlay.size.x / World.W, _overlay.size.y / World.H)
 
 
 func _draw_sprite(tex: Texture2D, center: Vector2, s: float, modulate_color: Color = Color.WHITE) -> void:
@@ -155,6 +177,10 @@ func _draw_overlay() -> void:
 		for rid in k.regions:
 			sum += world.regions[rid].center
 		var p := _to_screen(sum / float(k.regions.size()))
+		if k.capital >= 0:
+			var cp := _to_screen(world.regions[k.capital].center) - Vector2(0, 4 * s)
+			if absf(cp.x - p.x) < 70.0 and absf(cp.y - p.y) < 22.0 * s / 2.0 + 10.0:
+				p.y = cp.y + 10.0 * s + 8.0
 		var fs := clampi(14 + int(k.regions.size() / 2), 16, 34)
 		var txt: String = str(k.name)
 		var pos := p + Vector2(-200, fs * 0.3)
@@ -166,8 +192,11 @@ func _draw_overlay() -> void:
 
 
 func _region_at(p: Vector2) -> int:
-	var x := clampi(int(p.x / size.x * World.W), 0, World.W - 1)
-	var y := clampi(int(p.y / size.y * World.H), 0, World.H - 1)
+	var q := p - _overlay.position
+	if q.x < 0 or q.y < 0 or q.x >= _overlay.size.x or q.y >= _overlay.size.y:
+		return -1
+	var x := clampi(int(q.x / _overlay.size.x * World.W), 0, World.W - 1)
+	var y := clampi(int(q.y / _overlay.size.y * World.H), 0, World.H - 1)
 	return world.cell_region[y * World.W + x]
 
 
@@ -176,11 +205,13 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	var mb := event as InputEventMouseButton
 	if mb != null and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
-		region_clicked.emit(_region_at(mb.position))
+		var crid := _region_at(mb.position)
+		if crid >= 0:
+			region_clicked.emit(crid)
 		return
 	var mm := event as InputEventMouseMotion
 	if mm != null:
 		var rid := _region_at(mm.position)
-		if rid != hovered_region:
+		if rid >= 0 and rid != hovered_region:
 			set_hovered(rid)
 			region_hovered.emit(rid)

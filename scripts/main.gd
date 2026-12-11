@@ -169,19 +169,17 @@ func _build_ui() -> void:
 	frame.size_flags_stretch_ratio = 4.0
 	frame.add_theme_stylebox_override("panel", _box(Color(0.055, 0.043, 0.031), C_BORDER, 3, 3))
 	left.add_child(frame)
-	var aspect := AspectRatioContainer.new()
-	aspect.ratio = float(World.W) / World.H
-	frame.add_child(aspect)
 	map_view = MapView.new()
 	map_view.label_font = title_font
-	aspect.add_child(map_view)
+	frame.add_child(map_view)
 	map_view.region_clicked.connect(_on_region_clicked)
 	map_view.region_hovered.connect(_on_region_hovered)
 
 	# Event banner floating over the top of the map.
 	var banner_holder := CenterContainer.new()
-	banner_holder.set_anchors_preset(PRESET_TOP_WIDE)
-	banner_holder.offset_top = 18
+	banner_holder.set_anchors_preset(PRESET_BOTTOM_WIDE)
+	banner_holder.offset_top = -90
+	banner_holder.offset_bottom = -16
 	banner_holder.mouse_filter = MOUSE_FILTER_IGNORE
 	map_view.add_child(banner_holder)
 	banner = PanelContainer.new()
@@ -192,7 +190,7 @@ func _build_ui() -> void:
 	banner.mouse_filter = MOUSE_FILTER_IGNORE
 	banner.visible = false
 	banner_holder.add_child(banner)
-	banner_label = _title("", 26, C_GOLD)
+	banner_label = _title("", 24, C_GOLD)
 	banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	banner_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	banner_label.custom_minimum_size = Vector2(560, 0)
@@ -212,12 +210,21 @@ func _build_ui() -> void:
 	log_bar.add_child(_title("Chronicle", 24, C_GOLD))
 	var cb_battles := CheckBox.new()
 	cb_battles.text = "Show battles"
+	cb_battles.focus_mode = FOCUS_NONE
 	cb_battles.toggled.connect(_on_battles_toggled)
 	log_bar.add_child(cb_battles)
 	var cb_sel := CheckBox.new()
 	cb_sel.text = "Only selected realm"
+	cb_sel.focus_mode = FOCUS_NONE
 	cb_sel.toggled.connect(_on_only_selected_toggled)
 	log_bar.add_child(cb_sel)
+	hover_label = Label.new()
+	hover_label.size_flags_horizontal = SIZE_EXPAND_FILL
+	hover_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hover_label.clip_text = true
+	hover_label.add_theme_color_override("font_color", C_MUTED)
+	hover_label.add_theme_font_size_override("font_size", 14)
+	log_bar.add_child(hover_label)
 	log_box = RichTextLabel.new()
 	log_box.bbcode_enabled = true
 	log_box.scroll_following = true
@@ -235,7 +242,9 @@ func _build_ui() -> void:
 	var title := _title("Chronicles of the Realms", 30, C_GOLD)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(title)
-	date_label = _title("", 24, C_TEXT)
+	date_label = Label.new()
+	date_label.add_theme_font_size_override("font_size", 20)
+	date_label.add_theme_color_override("font_color", C_TEXT)
 	date_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(date_label)
 
@@ -246,6 +255,7 @@ func _build_ui() -> void:
 		var b := Button.new()
 		b.text = SPEED_LABELS[i]
 		b.toggle_mode = true
+		b.focus_mode = FOCUS_NONE
 		b.size_flags_horizontal = SIZE_EXPAND_FILL
 		b.tooltip_text = "Pause (Space)" if i == 0 else "Speed %d (key %d)" % [i, i]
 		b.pressed.connect(_set_speed.bind(i))
@@ -260,6 +270,7 @@ func _build_ui() -> void:
 	seed_row.add_child(seed_edit)
 	var regen := Button.new()
 	regen.text = "New world"
+	regen.focus_mode = FOCUS_NONE
 	regen.pressed.connect(_on_new_world_pressed)
 	seed_row.add_child(regen)
 
@@ -283,8 +294,8 @@ func _build_ui() -> void:
 
 	info = RichTextLabel.new()
 	info.bbcode_enabled = true
-	info.size_flags_vertical = SIZE_EXPAND_FILL
-	info.size_flags_stretch_ratio = 1.3
+	info.fit_content = true
+	info.scroll_active = false
 	info.meta_clicked.connect(_on_meta_clicked)
 	v.add_child(info)
 
@@ -295,13 +306,6 @@ func _build_ui() -> void:
 	ranking.size_flags_vertical = SIZE_EXPAND_FILL
 	ranking.meta_clicked.connect(_on_meta_clicked)
 	v.add_child(ranking)
-
-	hover_label = Label.new()
-	hover_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	hover_label.custom_minimum_size = Vector2(0, 40)
-	hover_label.add_theme_color_override("font_color", C_MUTED)
-	hover_label.add_theme_font_size_override("font_size", 13)
-	v.add_child(hover_label)
 
 
 # ---------------------------------------------------------------- world lifecycle
